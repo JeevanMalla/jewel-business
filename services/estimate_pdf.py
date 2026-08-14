@@ -52,6 +52,37 @@ _LOGO_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "image.png"
 )
 
+# The header uses only the emblem (infinity ring + diamond) on its gradient —
+# not the "OURA DIAMONDS by jk" wordmark, which sits below it in image.png.
+# Crop it out once and reuse. _EMBLEM_ASPECT is width/height of the crop, so
+# the band height can be derived from a full-bleed width with no distortion.
+_EMBLEM = None
+_EMBLEM_ASPECT = 2791 / 620.0
+
+
+def _emblem_reader():
+    """ImageReader of the wordmark-free emblem crop, cached. None on failure."""
+    global _EMBLEM, _EMBLEM_ASPECT
+    if _EMBLEM is not None:
+        return _EMBLEM or None
+    try:
+        from PIL import Image as PILImage
+        from reportlab.lib.utils import ImageReader
+        im = PILImage.open(_LOGO_PATH).convert("RGB")
+        w, h = im.size
+        # emblem spans the top; the wordmark begins below a blank gap (~y800).
+        top, bot = int(h * 0.108), int(h * 0.557)     # ≈ 150 … 770 on the 1381px art
+        crop = im.crop((0, top, w, bot))
+        _EMBLEM_ASPECT = crop.width / crop.height
+        buf = io.BytesIO()
+        crop.save(buf, format="PNG")
+        buf.seek(0)
+        _EMBLEM = ImageReader(buf)
+        return _EMBLEM
+    except Exception:
+        _EMBLEM = False
+        return None
+
 # ── Fonts (register a ₹-capable TTF into ReportLab) ───────────────────────────
 _BODY, _BOLD = "Helvetica", "Helvetica-Bold"
 _SERIF, _SERIF_B = "Helvetica", "Helvetica-Bold"
@@ -187,46 +218,47 @@ def _square_crop(pil_im, side_px=900):
 
 
 # ── Page furniture (drawn per page) ───────────────────────────────────────────
+# Header band height is derived from the emblem crop's own aspect ratio, so the
+# full-bleed gradient image is never stretched. Everything else on the page is
+# laid out to fit within a single A4 page.
+def _band_h():
+    _emblem_reader()                       # ensures _EMBLEM_ASPECT is set
+    return A4[0] / _EMBLEM_ASPECT
+
+
 def _first_page(canvas, doc):
-    _letterhead(canvas, doc, band_h=54 * mm, big=True)
+    _letterhead(canvas, doc)
     _footer(canvas, doc)
 
 
 def _later_page(canvas, doc):
-    _letterhead(canvas, doc, band_h=22 * mm, big=False)
+    _letterhead(canvas, doc, compact=True)
     _footer(canvas, doc)
 
 
-def _letterhead(canvas, doc, band_h, big):
+def _letterhead(canvas, doc, compact=False):
     W, H = A4
     canvas.saveState()
-    # emerald band (matches the logo's own background)
-    canvas.setFillColor(EMERALD)
-    canvas.rect(0, H - band_h, W, band_h, stroke=0, fill=1)
-    # soft highlight to echo the logo's gradient
-    canvas.setFillColor(EMERALD2)
-    canvas.rect(W * 0.62, H - band_h, W * 0.38, band_h, stroke=0, fill=1)
-    canvas.setFillColor(EMERALD)
-    canvas.setFillAlpha(0.55)
-    canvas.rect(W * 0.62, H - band_h, W * 0.38, band_h, stroke=0, fill=1)
-    canvas.setFillAlpha(1)
+    reader = _emblem_reader()
+    band_h = (22 * mm) if compact else _band_h()
 
-    # logo, centred, aspect-preserved
-    if os.path.exists(_LOGO_PATH):
-        try:
-            from reportlab.lib.utils import ImageReader
-            ir = ImageReader(_LOGO_PATH)
-            iw, ih = ir.getSize()
-            target_h = band_h * (0.62 if big else 0.70)
-            target_w = target_h * iw / ih
-            max_w = W * (0.52 if big else 0.34)
-            if target_w > max_w:
-                target_w = max_w
-                target_h = target_w * ih / iw
-            canvas.drawImage(ir, (W - target_w) / 2, H - band_h + (band_h - target_h) / 2,
-                             width=target_w, height=target_h, mask="auto")
-        except Exception:
-            pass
+    if reader is not None and not compact:
+        # Full-bleed emblem-on-gradient — the gradient IS the header background.
+        canvas.drawImage(reader, 0, H - band_h, width=W, height=band_h,
+                         preserveAspectRatio=False, mask="auto")
+    else:
+        # Fallback / compact running header: solid emerald with a small emblem.
+        canvas.setFillColor(EMERALD)
+        canvas.rect(0, H - band_h, W, band_h, stroke=0, fill=1)
+        if reader is not None:
+            try:
+                iw, ih = reader.getSize()
+                th = band_h * 0.62
+                tw = th * iw / ih
+                canvas.drawImage(reader, (W - tw) / 2, H - band_h + (band_h - th) / 2,
+                                 width=tw, height=th, mask="auto")
+            except Exception:
+                pass
 
     # gold hairline under the band
     canvas.setStrokeColor(GOLD)
@@ -276,37 +308,25 @@ def _kv_table(pairs, st, col_w):
 
 
 def _meta_block(e, st):
-    def cell(label, value):
-        return [Paragraph(_sp(label), st["label"]),
-                Paragraph(value or "—", st["val"])]
-    left = [
-        cell("Prepared for", e.get("customer", "")),
-        cell("Contact", e.get("phone", "")),
+    """One compact horizontal strip: four label-over-value fields."""
+    vstyle = ParagraphStyle("mv", fontName=_BODY, fontSize=9, textColor=INK, leading=12)
+    fields = [
+        ("Prepared for", e.get("customer", "") or "—"),
+        ("Contact", e.get("phone", "") or "—"),
+        ("Estimate no.", e.get("order_id", "") or "—"),
+        ("Date", str(e.get("order_date", "")) or "—"),
     ]
-    right = [
-        cell("Estimate no.", e.get("order_id", "")),
-        cell("Date", str(e.get("order_date", ""))),
-    ]
-    # flatten each column into a mini table
-    def mini(rows):
-        flat = []
-        for r in rows:
-            flat.append([r[0]])
-            flat.append([r[1]])
-            flat.append([Spacer(1, 3)])
-        t = Table(flat, colWidths=["*"])
+    row = [Table([[Paragraph(_sp(l), st["label"])], [Paragraph(str(v), vstyle)]],
+                 colWidths=["*"]) for l, v in fields]
+    for t in row:
         t.setStyle(TableStyle([
-            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-            ("TOPPADDING", (0, 0), (-1, -1), 0),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
         ]))
-        return t
-
-    outer = Table([[mini(left), mini(right)]], colWidths=["55%", "45%"])
+    outer = Table([row], colWidths=["28%", "24%", "26%", "22%"])
     outer.setStyle(TableStyle([
-        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
     ]))
     return outer
@@ -315,7 +335,7 @@ def _meta_block(e, st):
 def _hero(e, st, content_w):
     """Item image (left, framed) + at-a-glance specs (right)."""
     pil = _load_image_reader(e.get("item_image") or e.get("customer_image") or e.get("cad_image"))
-    img_w = 62 * mm
+    img_w = 48 * mm
 
     if pil:
         buf = _square_crop(pil)
@@ -356,18 +376,18 @@ def _hero(e, st, content_w):
         ("Diamonds", f"{int(e.get('total_pcs',0) or 0)} pcs  ·  {_num(tcw,3)} ct"),
         ("Certification", e.get("cert_type", "") or "—"),
     ]
-    rows = [[_eyebrow("At a glance", st)], [Spacer(1, 3)]]
+    rows = [[_eyebrow("At a glance", st)], [Spacer(1, 2)]]
     for label, value in glance:
         rows.append([Table(
             [[Paragraph(_sp(label), st["label"]),
-              Paragraph(str(value), ParagraphStyle("gv", fontName=_BODY, fontSize=9,
+              Paragraph(str(value), ParagraphStyle("gv", fontName=_BODY, fontSize=8.5,
                                                    textColor=INK, alignment=TA_RIGHT,
-                                                   leading=12))]],
-            colWidths=["45%", "55%"],
+                                                   leading=11))]],
+            colWidths=["44%", "56%"],
         )])
         rows[-1][0].setStyle(TableStyle([
             ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-            ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
             ("LINEBELOW", (0, 0), (-1, -1), 0.4, LINE),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ]))
@@ -412,8 +432,8 @@ def _table(header, rows, col_w, st, right_cols=()):
     t = Table(data, colWidths=col_w, repeatRows=1)
     style = [
         ("BACKGROUND", (0, 0), (-1, 0), EMERALD),
-        ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-        ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+        ("TOPPADDING", (0, 0), (-1, -1), 3.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, CREAM_2]),
         ("LINEBELOW", (0, 0), (-1, -1), 0.3, LINE),
@@ -434,10 +454,12 @@ def generate_estimate_pdf(estimation: dict, business_name: str = "") -> bytes:
     st = _styles()
     buf = io.BytesIO()
 
-    left = right = 16 * mm
+    left = right = 15 * mm
+    top_margin = _band_h() + 6 * mm          # clear the full-bleed emblem band
     doc = BaseDocTemplate(
         buf, pagesize=A4, leftMargin=left, rightMargin=right,
-        topMargin=62 * mm, bottomMargin=24 * mm, title="Estimate", author="OVURA FINE JEWELLERY",
+        topMargin=top_margin, bottomMargin=20 * mm,
+        title="Estimate", author="OVURA FINE JEWELLERY",
     )
     content_w = A4[0] - left - right
     frame = Frame(left, doc.bottomMargin, content_w,
@@ -462,13 +484,13 @@ def generate_estimate_pdf(estimation: dict, business_name: str = "") -> bytes:
         ("BOTTOMPADDING", (0, 0), (-1, -1), 2), ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
     ]))
     s += [title, Spacer(1, 2),
-          HRFlowable(width="100%", thickness=0.6, color=LINE), Spacer(1, 8)]
+          HRFlowable(width="100%", thickness=0.6, color=LINE), Spacer(1, 6)]
 
     # Meta
-    s += [_meta_block(e, st), Spacer(1, 10)]
+    s += [_meta_block(e, st), Spacer(1, 8)]
 
     # Hero
-    s += [_hero(e, st, content_w), Spacer(1, 14)]
+    s += [_hero(e, st, content_w), Spacer(1, 10)]
 
     # Gold
     gold_rows = [[
@@ -480,7 +502,7 @@ def generate_estimate_pdf(estimation: dict, business_name: str = "") -> bytes:
         ["PURITY", "COLOUR", "RATE / GRAM", "WEIGHT", "VALUE"], gold_rows,
         [content_w * w for w in (0.20, 0.22, 0.22, 0.16, 0.20)], st, right_cols=(2, 3, 4))
     gt.setStyle(TableStyle(gstyle))
-    s += [KeepTogether([_section_title("Gold", st), Spacer(1, 5), gt]), Spacer(1, 12)]
+    s += [KeepTogether([_section_title("Gold", st), Spacer(1, 4), gt]), Spacer(1, 9)]
 
     # Diamonds
     drows = []
@@ -511,7 +533,7 @@ def generate_estimate_pdf(estimation: dict, business_name: str = "") -> bytes:
             ("FONTNAME", (0, -1), (-1, -1), _BOLD),
         ]
         dt.setStyle(TableStyle(dstyle))
-        s += [_section_title("Diamonds", st), Spacer(1, 5), dt, Spacer(1, 12)]
+        s += [_section_title("Diamonds", st), Spacer(1, 4), dt, Spacer(1, 9)]
 
     # Making & charges
     charge_rows = [
@@ -526,54 +548,59 @@ def generate_estimate_pdf(estimation: dict, business_name: str = "") -> bytes:
         if e.get("hallmark_per") is not None and e.get("hallmark_arts") is not None:
             hm = f"{hm}  ·  {_money(e.get('hallmark_per',0))} × {int(e.get('hallmark_arts',0) or 0)}"
         charge_rows.append(["Hallmark", hm, _money(e.get("hallmark_value", 0))])
+    # Left column: Making & Charges table (fills whatever width remains).
+    charge_w = content_w * 0.52
     ct, cstyle = _table(
         ["CHARGE", "DETAIL", "VALUE"], charge_rows,
-        [content_w * w for w in (0.26, 0.52, 0.22)], st, right_cols=(2,))
+        [charge_w * w for w in (0.30, 0.44, 0.26)], st, right_cols=(2,))
     ct.setStyle(TableStyle(cstyle))
-    s += [KeepTogether([_section_title("Making & Charges", st), Spacer(1, 5), ct]),
-          Spacer(1, 14)]
+    charges_block = [_section_title("Making & Charges", st), Spacer(1, 4), ct]
 
-    # Totals
+    # Right column: the totals box, stacked under its own heading.
     net = float(e.get("net_amount", 0) or 0)
     gst = float(e.get("gst_amount", 0) or 0)
     pct = round(gst / net * 100, 2) if net else 0
+    tl = lambda t: Paragraph(t, ParagraphStyle("tl", fontName=_BODY, fontSize=9,
+                                               textColor=CREAM, alignment=TA_LEFT))
+    tr = lambda t: Paragraph(t, ParagraphStyle("tr", fontName=_BODY, fontSize=9,
+                                               textColor=CREAM, alignment=TA_RIGHT))
     tot = Table([
-        [Paragraph("Net amount", ParagraphStyle("tl", fontName=_BODY, fontSize=9.5,
-                                                textColor=CREAM, alignment=TA_RIGHT)),
-         Paragraph(_money(net), ParagraphStyle("tv", fontName=_BODY, fontSize=9.5,
-                                               textColor=CREAM, alignment=TA_RIGHT))],
-        [Paragraph(f"GST ({pct:g}%)", ParagraphStyle("tl2", fontName=_BODY, fontSize=9.5,
-                                                     textColor=CREAM, alignment=TA_RIGHT)),
-         Paragraph(_money(gst), ParagraphStyle("tv2", fontName=_BODY, fontSize=9.5,
-                                               textColor=CREAM, alignment=TA_RIGHT))],
-        [Paragraph(_sp("Total payable"), ParagraphStyle("gl", fontName=_BOLD, fontSize=10,
-                                                        textColor=GOLD, alignment=TA_RIGHT)),
+        [tl("Net amount"), tr(_money(net))],
+        [tl(f"GST ({pct:g}%)"), tr(_money(gst))],
+        [Paragraph(_sp("Total payable"), ParagraphStyle("gl", fontName=_BOLD, fontSize=9.5,
+                                                        textColor=GOLD, alignment=TA_LEFT)),
          Paragraph(_money(e.get("gross_amount", 0)),
-                   ParagraphStyle("gv", fontName=_BOLD, fontSize=16,
+                   ParagraphStyle("gv", fontName=_BOLD, fontSize=15,
                                   textColor=GOLD, alignment=TA_RIGHT))],
-    ], colWidths=[content_w * 0.42, content_w * 0.28])
+    ], colWidths=[content_w * 0.48 * 0.52, content_w * 0.48 * 0.48])
     tot.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), EMERALD),
-        ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-        ("LEFTPADDING", (0, 0), (-1, -1), 12), ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+        ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10), ("RIGHTPADDING", (0, 0), (-1, -1), 10),
         ("LINEBELOW", (0, 0), (-1, 1), 0.4, EMERALD2),
-        ("TOPPADDING", (0, 2), (-1, 2), 8), ("BOTTOMPADDING", (0, 2), (-1, 2), 8),
+        ("TOPPADDING", (0, 2), (-1, 2), 7), ("BOTTOMPADDING", (0, 2), (-1, 2), 7),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
     ]))
-    totwrap = Table([[Spacer(1, 1), tot]], colWidths=[content_w * 0.30, content_w * 0.70])
-    totwrap.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0),
-                                 ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
-    s += [totwrap]
+    totals_block = [_section_title("Summary", st), Spacer(1, 4), tot]
+
+    pair = Table([[charges_block, Spacer(1, 1), totals_block]],
+                 colWidths=[charge_w, content_w * 0.04, content_w * 0.44])
+    pair.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    s += [pair]
 
     # Notes
     if str(e.get("notes", "") or "").strip():
-        s += [Spacer(1, 12), _section_title("Notes", st), Spacer(1, 4),
+        s += [Spacer(1, 9), _section_title("Notes", st), Spacer(1, 3),
               Paragraph(str(e["notes"]).strip(), st["body"])]
 
-    s += [Spacer(1, 16),
-          Paragraph("Thank you for considering OVURA FINE JEWELLERY.",
-                    ParagraphStyle("ty", fontName=_SERIF, fontSize=10.5,
-                                   textColor=EMERALD, alignment=TA_CENTER, leading=14))]
+    s += [Spacer(1, 10),
+          Paragraph("Thank you for choosing OVURA FINE JEWELLERY.",
+                    ParagraphStyle("ty", fontName=_SERIF, fontSize=10,
+                                   textColor=EMERALD, alignment=TA_CENTER, leading=13))]
 
     # Page 1 uses the tall letterhead ("first"); every later page auto-flows
     # onto the compact one. The templates carry their own onPage handlers, so
