@@ -332,9 +332,32 @@ def render():
                             st.rerun()
                     with a3:
                         if st.button("🗑️ Delete", key=f"del_{oid}", use_container_width=True):
-                            delete_order(oid)
-                            st.warning("Deleted.")
-                            st.rerun()
+                            st.session_state[f"delete_confirm_{oid}"] = True
+
+                    if st.session_state.get(f"delete_confirm_{oid}"):
+                        st.warning(
+                            "This permanently deletes the order, production stages, "
+                            "production history and all order-linked vendor/ledger rows."
+                        )
+                        dc1, dc2 = st.columns(2)
+                        with dc1:
+                            if st.button(
+                                "Permanently Delete Everything",
+                                key=f"delete_yes_{oid}",
+                                type="primary",
+                                use_container_width=True,
+                            ):
+                                delete_order(oid)
+                                st.session_state.pop(f"delete_confirm_{oid}", None)
+                                st.rerun()
+                        with dc2:
+                            if st.button(
+                                "Cancel",
+                                key=f"delete_no_{oid}",
+                                use_container_width=True,
+                            ):
+                                st.session_state.pop(f"delete_confirm_{oid}", None)
+                                st.rerun()
 
                 # Jump straight to the Production board for this order —
                 # only makes sense once it's a real order, not an Estimate.

@@ -6,7 +6,11 @@ import streamlit as st
 import pandas as pd
 
 from config.settings import GOLD_PURITY
-from services.database import get_setting, set_setting
+from services.database import (
+    cleanup_orphaned_order_data,
+    get_setting,
+    set_setting,
+)
 
 
 def render(gold_base: float):
@@ -41,6 +45,27 @@ def render(gold_base: float):
         for k, v in GOLD_PURITY.items()
     ])
     st.dataframe(rate_df, use_container_width=True, hide_index=True)
+
+    st.markdown("---")
+
+    # ── Data maintenance ─────────────────────────────────────────────────────
+    st.markdown("### 🧹 Data Maintenance")
+    st.caption(
+        "Removes production stages, history and order-linked ledger rows whose "
+        "order has already been deleted. Use this once to clear legacy orphan data."
+    )
+    if st.button("Clean Orphaned Order Data", use_container_width=False):
+        counts = cleanup_orphaned_order_data()
+        removed = sum(counts.values())
+        if removed:
+            detail = " · ".join(
+                f"{name.replace('_', ' ')}: {count}"
+                for name, count in counts.items()
+                if count
+            )
+            st.success(f"✅ Removed {removed} orphan record(s). {detail}")
+        else:
+            st.info("No orphaned order data was found.")
 
     st.markdown("---")
 

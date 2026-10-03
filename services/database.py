@@ -169,6 +169,7 @@ def _ensure_indexes(db):
         db["production_stages"].create_index("status")
         db["production_events"].create_index([("order_id", 1), ("created_at", -1)])
         db["order_vendor_txns"].create_index([("order_id", 1), ("date", -1)])
+        db["transactions"].create_index([("order_ref", 1), ("date", -1)])
         db["transactions"].create_index([("party_name", 1), ("party_type", 1)])
         db["transactions"].create_index([("date", -1)])
         db["vendors"].create_index("name")
@@ -319,7 +320,88 @@ def update_order(order_id, updates):
 
 @_safe_write("delete the order")
 def delete_order(order_id):
-    _col("orders").delete_one({"order_id": order_id})
+    """
+    Delete an order and every MongoDB record owned by its business key.
+
+    Production used to outlive the order because only the `orders` document
+    was removed. Those orphan stage documents still appeared on the Kanban
+    board (for example as "awaiting CAD approval"). Keep this list explicit:
+    it is the ownership boundary for an order.
+
+    Customer/vendor ledger rows linked through `order_ref` are deleted too.
+    Party-level transactions with no order reference are deliberately kept.
+    Returns per-collection delete counts for diagnostics/UI feedback.
+    """
+    db = get_db()
+    counts = {}
+
+    # Atlas supports multi-document transactions. Using one means a network
+    # failure cannot leave half an order deleted and half still visible.
+    with db.client.start_session() as session:
+        with session.start_transaction():
+            counts["orders"] = db["orders"].delete_many(
+                {"order_id": order_id}, session=session
+            ).deleted_count
+            counts["production_stages"] = db["production_stages"].delete_many(
+                {"order_id": order_id}, session=session
+            ).deleted_count
+            counts["production_events"] = db["production_events"].delete_many(
+                {"order_id": order_id}, session=session
+            ).deleted_count
+            counts["order_vendor_txns"] = db["order_vendor_txns"].delete_many(
+                {"order_id": order_id}, session=session
+            ).deleted_count
+            counts["transactions"] = db["transactions"].delete_many(
+                {"order_ref": order_id}, session=session
+            ).deleted_count
+
+    return counts
+
+
+@_safe_write("clean orphaned order data")
+def cleanup_orphaned_order_data():
+    """
+    Remove child records whose order_id no longer exists in `orders`.
+
+    This repairs legacy orphans created before delete_order became a cascade.
+    Estimates are intentionally not considered valid parents: estimates are
+    inert and must never own production or ledger activity.
+    """
+    db = get_db()
+    valid_order_ids = [
+        oid for oid in db["orders"].distinct("order_id") if oid
+    ]
+    orphan_order_filter = {
+        "order_id": {
+            "$exists": True,
+            "$ne": "",
+            "$nin": valid_order_ids,
+        }
+    }
+    orphan_ledger_filter = {
+        "order_ref": {
+            "$exists": True,
+            "$ne": "",
+            "$nin": valid_order_ids,
+        }
+    }
+    counts = {}
+
+    with db.client.start_session() as session:
+        with session.start_transaction():
+            for collection in (
+                "production_stages",
+                "production_events",
+                "order_vendor_txns",
+            ):
+                counts[collection] = db[collection].delete_many(
+                    orphan_order_filter, session=session
+                ).deleted_count
+            counts["transactions"] = db["transactions"].delete_many(
+                orphan_ledger_filter, session=session
+            ).deleted_count
+
+    return counts
 
 
 # ── Prices ────────────────────────────────────────────────────────────────────
