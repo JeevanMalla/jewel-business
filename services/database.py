@@ -16,7 +16,7 @@ Writes : raise `DatabaseError` with a human-readable message. `app.py` catches
 import certifi
 import streamlit as st
 from functools import wraps
-from pymongo import MongoClient
+from pymongo import MongoClient, ReturnDocument
 from pymongo.errors import (
     ConnectionFailure,
     ServerSelectionTimeoutError,
@@ -174,6 +174,14 @@ def _ensure_indexes(db):
         db["transactions"].create_index([("date", -1)])
         db["vendors"].create_index("name")
         db["settings"].create_index("key")
+        db["design_catalog"].create_index("sku_id", unique=True)
+        db["inventory_production_orders"].create_index("production_order_id", unique=True)
+        db["inventory_production_orders"].create_index("status")
+        db["inventory_items"].create_index("inventory_id", unique=True)
+        db["inventory_items"].create_index("source_production_order_id", unique=True)
+        db["inventory_items"].create_index("status")
+        db["inventory_sales"].create_index("inventory_id", unique=True)
+        db["inventory_sales"].create_index([("sale_date", -1)])
     except Exception as exc:
         # A duplicate order_id in legacy data will make the unique index fail.
         # That must not stop the app from opening — surface it in the banner
@@ -368,8 +376,9 @@ def cleanup_orphaned_order_data():
     inert and must never own production or ledger activity.
     """
     db = get_db()
-    valid_order_ids = [
-        oid for oid in db["orders"].distinct("order_id") if oid
+    valid_order_ids = [oid for oid in db["orders"].distinct("order_id") if oid]
+    valid_order_ids += [
+        oid for oid in db["inventory_production_orders"].distinct("production_order_id") if oid
     ]
     orphan_order_filter = {
         "order_id": {
@@ -402,6 +411,184 @@ def cleanup_orphaned_order_data():
             ).deleted_count
 
     return counts
+
+
+# ── Design Catalogue & Inventory ─────────────────────────────────────────────
+def _next_business_id(counter_key, prefix):
+    """Return a concurrency-safe, human-readable yearly sequence."""
+    year = datetime.now().year
+    key = f"{counter_key}_{year}"
+    counter = _col("counters").find_one_and_update(
+        {"_id": key},
+        {"$inc": {"sequence": 1}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+    return f"{prefix}-{year}-{int(counter['sequence']):06d}"
+
+
+@_safe_write("sync the design catalogue")
+def sync_design_catalog(designs):
+    """Upsert normalized Sheet rows by SKU; rows absent from the Sheet are kept."""
+    synced = 0
+    now = datetime.now()
+    for design in designs:
+        sku = str(design.get("sku_id", "")).strip()
+        if not sku:
+            continue
+        payload = dict(design)
+        payload.pop("_id", None)
+        payload["sku_id"] = sku
+        payload["synced_at"] = now
+        _col("design_catalog").update_one(
+            {"sku_id": sku}, {"$set": payload, "$setOnInsert": {"created_at": now}}, upsert=True
+        )
+        synced += 1
+    return synced
+
+
+@_safe_read(list)
+def get_all_designs():
+    docs = list(_col("design_catalog").find().sort("sku_id", 1))
+    for doc in docs:
+        doc["_id"] = str(doc["_id"])
+    return docs
+
+
+@_safe_write("create the inventory production order")
+def create_inventory_production_order(doc):
+    payload = dict(doc)
+    payload.pop("_id", None)
+    production_id = _next_business_id("inventory_production", "IPO")
+    now = datetime.now()
+    payload.update({
+        "production_order_id": production_id,
+        "order_id": production_id,
+        "job_type": "INVENTORY",
+        "quantity": 1,
+        "status": "IN_PRODUCTION",
+        "created_at": now,
+        "updated_at": now,
+    })
+    _col("inventory_production_orders").insert_one(payload)
+    return production_id
+
+
+@_safe_read(list)
+def get_all_inventory_production_orders(filters=None):
+    docs = list(_col("inventory_production_orders").find(filters or {}).sort("created_at", -1))
+    for doc in docs:
+        doc["_id"] = str(doc["_id"])
+    return docs
+
+
+@_safe_write("update the inventory production order")
+def update_inventory_production_order(production_order_id, updates):
+    payload = dict(updates)
+    payload.pop("_id", None)
+    payload["updated_at"] = datetime.now()
+    _col("inventory_production_orders").update_one(
+        {"production_order_id": production_order_id}, {"$set": payload}
+    )
+
+
+@_safe_write("delete the inventory production order")
+def delete_inventory_production_order(production_order_id):
+    if _col("inventory_items").find_one({"source_production_order_id": production_order_id}):
+        raise DatabaseError("This job already has a finished inventory item and cannot be deleted.")
+    db = get_db()
+    with db.client.start_session() as session:
+        with session.start_transaction():
+            db["inventory_production_orders"].delete_one(
+                {"production_order_id": production_order_id}, session=session
+            )
+            db["production_stages"].delete_many({"order_id": production_order_id}, session=session)
+            db["production_events"].delete_many({"order_id": production_order_id}, session=session)
+
+
+@_safe_write("create the finished inventory item")
+def create_finished_inventory_item(production_order_id, actual_gold_weight, total_cost, selling_price):
+    existing = _col("inventory_items").find_one(
+        {"source_production_order_id": production_order_id}
+    )
+    if existing:
+        return existing["inventory_id"]
+    job = _col("inventory_production_orders").find_one(
+        {"production_order_id": production_order_id}
+    )
+    if not job:
+        raise DatabaseError(f"Inventory job {production_order_id} no longer exists.")
+    inventory_id = _next_business_id("finished_inventory", "FG")
+    now = datetime.now()
+    item = {
+        "inventory_id": inventory_id,
+        "source_production_order_id": production_order_id,
+        "design_sku": job.get("design_sku", ""),
+        "item_type": job.get("item_type", ""),
+        "item_desc": job.get("item_desc", ""),
+        "gold_purity": job.get("gold_purity", ""),
+        "gold_color": job.get("gold_color", ""),
+        "actual_gold_weight": float(actual_gold_weight or 0),
+        "diamond_rows": job.get("diamond_rows", []),
+        "item_image": job.get("item_image", ""),
+        "total_cost": float(total_cost or 0),
+        "selling_price": float(selling_price or 0),
+        "status": "IN_STOCK",
+        "created_at": now,
+    }
+    _col("inventory_items").insert_one(item)
+    _col("inventory_production_orders").update_one(
+        {"production_order_id": production_order_id},
+        {"$set": {"status": "COMPLETED", "finished_inventory_id": inventory_id, "updated_at": now}},
+    )
+    return inventory_id
+
+
+@_safe_read(list)
+def get_inventory_items(filters=None):
+    docs = list(_col("inventory_items").find(filters or {}).sort("created_at", -1))
+    for doc in docs:
+        doc["_id"] = str(doc["_id"])
+    return docs
+
+
+@_safe_read(list)
+def get_inventory_sales():
+    docs = list(_col("inventory_sales").find().sort("sale_date", -1))
+    for doc in docs:
+        doc["_id"] = str(doc["_id"])
+    return docs
+
+
+@_safe_write("record the inventory sale")
+def record_inventory_sale(inventory_id, customer_name, customer_phone, sale_amount, sale_date):
+    db = get_db()
+    now = datetime.now()
+    with db.client.start_session() as session:
+        with session.start_transaction():
+            item = db["inventory_items"].find_one({"inventory_id": inventory_id}, session=session)
+            if not item:
+                raise DatabaseError(f"Inventory item {inventory_id} no longer exists.")
+            if item.get("status") != "IN_STOCK":
+                raise DatabaseError(f"{inventory_id} is already {item.get('status', 'unavailable')}.")
+            db["inventory_sales"].insert_one({
+                "inventory_id": inventory_id,
+                "design_sku": item.get("design_sku", ""),
+                "customer_name": customer_name.strip(),
+                "customer_phone": customer_phone.strip(),
+                "sale_amount": float(sale_amount or 0),
+                "cost_amount": float(item.get("total_cost", 0) or 0),
+                "gross_profit": float(sale_amount or 0) - float(item.get("total_cost", 0) or 0),
+                "sale_date": str(sale_date),
+                "created_at": now,
+            }, session=session)
+            result = db["inventory_items"].update_one(
+                {"inventory_id": inventory_id, "status": "IN_STOCK"},
+                {"$set": {"status": "SOLD", "sold_at": now, "sale_amount": float(sale_amount or 0)}},
+                session=session,
+            )
+            if result.modified_count != 1:
+                raise DatabaseError(f"{inventory_id} could not be marked sold.")
 
 
 # ── Prices ────────────────────────────────────────────────────────────────────

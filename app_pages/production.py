@@ -12,6 +12,7 @@ import streamlit as st
 from config.settings import KANBAN_STAGES
 from services.database import (
     get_all_orders,
+    get_all_inventory_production_orders,
     get_production_kpis,
     get_all_active_production,
     get_order_stages,
@@ -38,7 +39,8 @@ def render():
     st.markdown("# 🏭 Production")
     st.markdown("---")
 
-    orders = {o["order_id"]: o for o in get_all_orders()}
+    production_docs = get_all_orders() + get_all_inventory_production_orders()
+    orders = {o["order_id"]: o for o in production_docs}
     _backfill_pipelines(orders)
 
     # ── KPI row ──────────────────────────────────────────────────────────────
@@ -57,7 +59,8 @@ def render():
         if st.button("← Back to Board"):
             st.session_state["production_open_order"] = None
             st.rerun()
-        st.markdown(f"### {open_id} — {orders[open_id].get('customer', '')}")
+        label = orders[open_id].get("production_label") or orders[open_id].get("customer", "")
+        st.markdown(f"### {open_id} — {label}")
         render_timeline(open_id, orders[open_id], user=CURRENT_USER)
         return
 
@@ -88,7 +91,7 @@ def render():
             c1, c2 = st.columns([4, 1])
             with c1:
                 st.markdown(
-                    f"**{s['order_id']}** — {order_doc.get('customer', '')} · "
+                    f"**{s['order_id']}** — {order_doc.get('production_label') or order_doc.get('customer', '')} · "
                     f"**{s['stage_name']}** ({s['status']})"
                 )
             with c2:

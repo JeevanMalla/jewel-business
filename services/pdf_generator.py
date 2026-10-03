@@ -480,9 +480,13 @@ def generate_karigar_pdf(
     story += _build_header(e, "KARIGAR WORK ORDER", e.get("order_id", ""), business_name, logo_bytes, styles)
 
     # ── Order essentials (no pricing) ───────────────────────────────────────
+    identity_label = "Design SKU" if e.get("job_type") == "INVENTORY" else "Item"
+    identity_value = e.get("design_sku", "") if e.get("job_type") == "INVENTORY" else e.get("item_desc", "")
     ct = Table([
         [Paragraph("<b>Order ID</b>", styles["Normal"]), e.get("order_id", ""),
          Paragraph("<b>Due Date</b>", styles["Normal"]), e.get("due_date", "")],
+        [Paragraph(f"<b>{identity_label}</b>", styles["Normal"]), identity_value,
+         Paragraph("<b>Quantity</b>", styles["Normal"]), str(e.get("quantity", 1))],
         [Paragraph("<b>Item</b>", styles["Normal"]), e.get("item_desc", ""),
          Paragraph("<b>Type</b>", styles["Normal"]), e.get("item_type", "")],
     ], colWidths=[28*mm, 75*mm, 22*mm, 55*mm])
@@ -537,6 +541,12 @@ def generate_karigar_pdf(
             ("INNERGRID",      (0, 0), (-1, -1), 0.3, LGREY),
         ]))
         story += [_section_header("💎 Diamond Specification", styles), t, Spacer(1, 3*mm)]
+    elif e.get("diamond_details"):
+        story += [
+            _section_header("💎 Diamond Specification", styles),
+            Paragraph(str(e.get("diamond_details", "")), styles["Normal"]),
+            Spacer(1, 3*mm),
+        ]
 
     # ── Instructions for Karigar ──────────────────────────────────────────────
     # These are the details a karigar actually needs to understand the job:

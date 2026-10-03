@@ -8,6 +8,10 @@ PAGE_CONFIG = dict(
     initial_sidebar_state="expanded",
 )
 
+# Public design-catalogue sheet. Authentication still uses the Google service
+# account in Streamlit secrets; the ID itself is not a credential.
+DESIGN_CATALOG_SHEET_ID = "1xPhwGCA8-P0HjEriwMrCnrzMsCHwwvyppAY3Q_eyKvs"
+
 PRODUCTION_STAGES = [
     "Requirement Received",
     "CAD Design",

@@ -61,6 +61,10 @@ def _render_page(page, gold_base, diamond_base, shape_dfs):
         from app_pages.orders import render
         render()
 
+    elif page == "💍 Inventory":
+        from app_pages.inventory import render
+        render()
+
     elif page == "🏭 Production":
         from app_pages.production import render
         render()
