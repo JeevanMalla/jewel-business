@@ -13,6 +13,10 @@ An estimate should be created once for each customer quotation. When accepted, i
 converts into an order. Inventory is reserved only at conversion; a quote must not
 reduce available stock.
 
+The Google Sheet `SKU ID` is a **design SKU**, not an inventory ID. A design such as
+`P01` can be manufactured many times. Each resulting physical piece gets its own
+`FG-...` inventory ID and may link back to `P01` through `design_sku`.
+
 ## Recommended IDs
 
 Use an atomic MongoDB counter, not timestamps, so two users cannot generate the
