@@ -266,3 +266,55 @@ There are no tests and no linter — verification means running `streamlit run a
 and clicking through the affected flow. When touching money math, check the P&L tab in
 Finance and the profit metrics on the Estimation page, since sell and cost paths are
 computed separately and drift easily.
+
+## ✨ Quick Estimate & 🧾 Bills (Dec 2026)
+
+The everyday, phone-first flow. First two items in the sidebar.
+
+- `services/quick_estimate.py` — all arithmetic + WhatsApp text. Pure Python,
+  tested in `tests/test_quick_estimate.py` (`python -m pytest tests -q`; the
+  studio's two sample quotes are locked there). Each line is qty × rate rounded
+  half-up to the rupee; the total is the sum of the rounded lines.
+- Gold rate is entered as 24KT; each karat = 24KT × purity factor (rounded to
+  the rupee). Karat conversion: weight by the spec-sheet ratios (18K→14K ×0.85), rate by
+  `GOLD_PURITY` (18K ₹9,880 → 14K ₹7,735). **9K is provisional** (ratio from
+  published density, purity factor 0.385) — confirm before relying on it.
+- `services/quick_pdf.py` — branded A4 Estimate and Bill PDFs. Uses the real
+  OUVRA symbol (`assets/ouvra-symbol-gold.png`) and bundled Montserrat/Gilda
+  fonts (`assets/fonts`, OFL) so ₹ always renders. Sell figures only.
+- IDs: estimates `EST-26-0001` (yearly counter). The estimate id stays the
+  order id after conversion. Bills `INV/26-27/0001` — sequential per financial
+  year, assigned once on first bill generation and stored as `bill_no`.
+- Quick estimates live in `estimates` with the normal field names plus
+  `source: "quick"`, `quick` (raw inputs, for re-editing) and `options` (one per
+  karat quoted). Confirming copies the chosen option onto the doc and converts.
+  They carry no cost fields, so P&L shows them at full margin.
+- Payments are Customer Ledger rows: party_type "customer", direction "in",
+  order_ref = order id.
+- `app.py` re-assigns `qe_*` session keys each run so a half-typed estimate
+  survives switching pages.
+- PDF design follows the studio's reference (OUVRA_Halo_Ring_Estimate.png):
+  wave header, item photo beside the Gold/Diamonds sections, emerald TOTAL
+  band, comparison table, four promises incl. BIS hallmark + HUID (`PDF_PROMISES`) and a contact footer
+  (`BRAND_DEFAULTS`, overridable on the Settings page). Gilda/Lora have no ₹
+  glyph — `_r()` sets the sign in Montserrat; keep using it for serif text.
+- Item photos live in `estimate_photos` (JPEG, ≤1200 px), keyed by estimate id;
+  deleted with the estimate/order. The file uploader's key carries a nonce
+  (`qeup_<n>`) because Streamlit can't clear an uploader any other way.
+- No photo → Gold and Diamonds sections sit side by side. PDFs rebuild with
+  tighter spacing (`_SCALE` 0.7, then 0.45) before spilling onto page 2.
+- Orders carry an optional `huid` (Bills page), printed on the bill and in the
+  bill message. Messages end with `MESSAGE_FOOTER` + the Instagram link.
+- **Several items per estimate.** Docs carry `items`: [{name, line, quick
+  (form snapshot), options (one per karat), chosen, has_photo, huid}]. The
+  top-level fields are item 1's piece fields + the COMBINED money
+  (`combined_fields`), so Dashboard/Orders/Finance totals stay right. Older
+  single-item docs have no `items`; `items_from_doc()` reads both shapes —
+  always go through it. Photos: item 1 under the id, item n under `id#n-1`.
+- PDFs: one page per item, each fitted on its own (`_fit`), then a summary
+  page with the combined total when there is more than one item. Bills show
+  payments + balance only when a payment exists (single item: on its page;
+  several: on the summary page).
+- The Quick Estimate form always shows the CURRENT item; the others wait as
+  snapshots in `qe_items`. Switching/adding/removing loads a snapshot before
+  any item widget is drawn (`qe_apply_req`).

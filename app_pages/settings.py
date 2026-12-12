@@ -5,7 +5,7 @@ Business profile, logo upload, gold rate reference, secrets setup guide.
 import streamlit as st
 import pandas as pd
 
-from config.settings import GOLD_PURITY
+from config.settings import BRAND_DEFAULTS, GOLD_PURITY
 from services.database import (
     cleanup_orphaned_order_data,
     get_setting,
@@ -24,6 +24,26 @@ def render(gold_base: float):
     if st.button("💾 Save Name", use_container_width=False):
         set_setting("business_name", new_name)
         st.success("✅ Business name saved!")
+
+    # Printed in the footer of Quick Estimate / Bill PDFs. Empty = the
+    # default from config.settings.BRAND_DEFAULTS.
+    st.markdown("#### Estimate & bill footer")
+    st.caption("Shown at the bottom of every estimate and bill PDF.")
+    d = BRAND_DEFAULTS
+    b1, b2 = st.columns(2)
+    biz_name = b1.text_input("Contact name", value=get_setting("business_contact_name", "") or d["contact_name"])
+    biz_phone = b2.text_input("Phone", value=get_setting("business_phone", "") or d["phone"])
+    biz_insta = st.text_input("Instagram link", value=get_setting("business_instagram", "") or d["instagram"])
+    biz_places = st.text_input("Locations", value=get_setting("business_locations", "") or d["locations"])
+    biz_gstin = st.text_input("GSTIN (printed on bills if filled)",
+                              value=get_setting("business_gstin", ""))
+    if st.button("💾 Save footer details"):
+        set_setting("business_contact_name", biz_name.strip())
+        set_setting("business_phone", biz_phone.strip())
+        set_setting("business_instagram", biz_insta.strip())
+        set_setting("business_locations", biz_places.strip())
+        set_setting("business_gstin", biz_gstin.strip())
+        st.success("✅ Saved — new PDFs will show these.")
 
     st.markdown("---")
 

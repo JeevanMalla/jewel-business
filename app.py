@@ -49,7 +49,15 @@ from components.sidebar import render_sidebar
 
 
 def _render_page(page, gold_base, diamond_base, shape_dfs):
-    if page == "🏠 Dashboard":
+    if page == "✨ Quick Estimate":
+        from app_pages.quick_estimate import render
+        render(gold_base, diamond_base)
+
+    elif page == "🧾 Bills":
+        from app_pages.bills import render
+        render()
+
+    elif page == "🏠 Dashboard":
         from app_pages.dashboard import render
         render()
 
@@ -82,6 +90,14 @@ def _render_page(page, gold_base, diamond_base, shape_dfs):
 # marker before each run means the banner below only ever reflects *this* run,
 # not a problem that has since resolved itself.
 clear_db_error()
+
+# Keep a half-typed Quick Estimate when you hop to another page and back.
+# Streamlit forgets a widget's value once it isn't drawn; re-assigning it
+# here makes it ordinary session state, which survives. Buttons can't be
+# assigned, so their keys are skipped.
+for _k in [k for k in st.session_state if k.startswith("qe_")]:
+    if not _k.startswith("qe_del_"):
+        st.session_state[_k] = st.session_state[_k]
 
 try:
     page, gold_base, diamond_base, shape_dfs = render_sidebar()

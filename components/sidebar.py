@@ -23,7 +23,8 @@ def render_sidebar():
 
         page = st.radio(
             "Navigation",
-            ["🏠 Dashboard", "📋 New Estimation", "📦 Orders", "💍 Inventory",
+            ["✨ Quick Estimate", "🧾 Bills", "🏠 Dashboard", "📋 New Estimation",
+             "📦 Orders", "💍 Inventory",
              "🏭 Production", "💰 Finance", "⚙️ Settings"],
             label_visibility="collapsed",
             key="nav_radio",

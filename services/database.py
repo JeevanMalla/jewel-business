@@ -266,6 +266,7 @@ def update_estimate(order_id, updates):
 @_safe_write("delete the estimate")
 def delete_estimate(order_id):
     _col("estimates").delete_one({"order_id": order_id})
+    _col("estimate_photos").delete_many(_photos_of(order_id))
 
 
 @_safe_write("convert the estimate to an order")
@@ -361,6 +362,9 @@ def delete_order(order_id):
             ).deleted_count
             counts["transactions"] = db["transactions"].delete_many(
                 {"order_ref": order_id}, session=session
+            ).deleted_count
+            counts["estimate_photos"] = db["estimate_photos"].delete_many(
+                _photos_of(order_id), session=session
             ).deleted_count
 
     return counts
@@ -1071,3 +1075,117 @@ def get_production_kpis():
         "due_today":        due_today,
         "waiting_approval": waiting_approval,
     }
+
+
+# ── Quick estimates & bills ───────────────────────────────────────────────────
+def _next_seq(counter_key: str) -> int:
+    counter = _col("counters").find_one_and_update(
+        {"_id": counter_key},
+        {"$inc": {"sequence": 1}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+    return int(counter["sequence"])
+
+
+@_safe_write("number the estimate")
+def next_estimate_id() -> str:
+    """EST-26-0001, EST-26-0002 … — a new run each calendar year."""
+    yy = datetime.now().strftime("%y")
+    return f"EST-{yy}-{_next_seq(f'estimate_{yy}'):04d}"
+
+
+@_safe_write("save the estimate")
+def upsert_estimate(doc):
+    """Insert a new estimate, or overwrite the same estimate id if it exists."""
+    doc = dict(doc)
+    doc.pop("_id", None)
+    oid = doc["order_id"]
+    if _col("orders").find_one({"order_id": oid}, {"_id": 1}):
+        raise DatabaseError(f"{oid} is already an order — edit it from Bills instead.")
+    doc["status"] = "Estimate"
+    doc["updated_at"] = datetime.now()
+    _col("estimates").update_one(
+        {"order_id": oid},
+        {"$set": doc, "$setOnInsert": {"created_at": datetime.now()}},
+        upsert=True,
+    )
+
+
+@_safe_read(lambda: None)
+def get_order(order_id):
+    doc = _col("orders").find_one({"order_id": order_id})
+    if doc:
+        doc["_id"] = str(doc["_id"])
+    return doc
+
+
+@_safe_write("give the bill a number")
+def assign_bill_no(order_id: str, fy: str) -> str:
+    """
+    Bill numbers run in sequence within a financial year (INV/26-27/0001 …)
+    and are given once: printing the bill again re-uses the same number.
+    """
+    existing = _col("orders").find_one({"order_id": order_id}, {"bill_no": 1})
+    if existing is None:
+        raise DatabaseError(f"Order {order_id} not found.")
+    if existing.get("bill_no"):
+        return existing["bill_no"]
+    bill_no = f"INV/{fy}/{_next_seq(f'bill_{fy}'):04d}"
+    res = _col("orders").update_one(
+        {"order_id": order_id, "bill_no": {"$exists": False}},
+        {"$set": {"bill_no": bill_no, "bill_date": datetime.now().strftime("%Y-%m-%d")}},
+    )
+    if res.modified_count == 0:     # someone numbered it a moment ago
+        return _col("orders").find_one({"order_id": order_id})["bill_no"]
+    return bill_no
+
+
+@_safe_read(list)
+def get_order_payments(order_id: str):
+    """Money received from the customer against this order (Customer Ledger rows)."""
+    docs = list(_col("transactions").find({
+        "order_ref": order_id, "party_type": "customer", "direction": "in",
+    }).sort("date", 1))
+    for d in docs:
+        d["_id"] = str(d["_id"])
+    return docs
+
+
+# ── Estimate photos ───────────────────────────────────────────────────────────
+# Kept in their own collection (not on the estimate/order doc) so the Orders
+# and Finance tables never pull image bytes into a DataFrame. Keyed by the
+# estimate id, which stays the order id after conversion.
+@_safe_write("save the photo")
+def save_estimate_photo(order_id: str, jpeg: bytes):
+    from bson.binary import Binary
+    _col("estimate_photos").update_one(
+        {"order_id": order_id},
+        {"$set": {"jpeg": Binary(jpeg), "updated_at": datetime.now()}},
+        upsert=True,
+    )
+
+
+@_safe_write("remove the photo")
+def delete_estimate_photo(order_id: str):
+    _col("estimate_photos").delete_one({"order_id": order_id})
+
+
+def _photos_of(order_id: str) -> dict:
+    """Every photo of an estimate: item 1 under its id, item n under 'id#n-1'."""
+    import re
+    return {"order_id": {"$regex": f"^{re.escape(order_id)}(#\\d+)?$"}}
+
+
+@_safe_write("tidy the photos")
+def prune_estimate_photos(order_id: str, keep: list):
+    """Remove photos of items that no longer exist on the estimate."""
+    q = _photos_of(order_id)
+    q["order_id"]["$nin"] = list(keep)
+    _col("estimate_photos").delete_many(q)
+
+
+@_safe_read(lambda: None)
+def get_estimate_photo(order_id: str):
+    doc = _col("estimate_photos").find_one({"order_id": order_id})
+    return bytes(doc["jpeg"]) if doc and doc.get("jpeg") else None
